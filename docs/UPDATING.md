@@ -62,6 +62,15 @@ The updater preserves only these application preferences:
 
 It does not back up connection-profile contents, database passwords, workbooks, unsaved results or database contents. Back up those separately as appropriate. Preferences use an atomic, per-installation cache under `%LocalAppData%\SPI Data Comp Tool\Updates`. A bounded settings bridge copies the four known application preferences to the selected version's `user.config` location, including when returning to older versions that predate the updater. Unknown settings are not imported from a backup, and existing unrelated settings are preserved. Invalid settings paths or malformed configuration stop the update rather than silently resetting preferences.
 
+### A settings file left by an update of 4.10.0 or earlier
+
+When the selected version's `user.config` already existed (a beta followed by the normal release with the same number, or a version used before), the updater of 4.10.0 and earlier rewrote each preference on one line. The .NET settings reader cannot read `</value></setting>` without a line break, so the next start showed *Update preferences could not be loaded safely … Unrecognized element 'setting'* and switched update installation off for that session.
+
+| SrNo. | Version you run | What happens |
+|---|---|---|
+| 1 | Any version after 4.10.0 | The file is rebuilt when Tallix starts, before the first setting is read. Only the line breaks between elements change; no saved value changes, and a file that is not in exactly this state is left alone. Updates made by this version write the normal layout whether or not the file exists. |
+| 2 | 4.10.0 | Close Tallix, open `%LocalAppData%\Krishna_Bhunia`, open the folder whose name starts with `SPI_Data_Comp_Tool.exe_Url_`, then `4.10.0.0`, and rename `user.config` to `user.config.old`. The next time it starts, Tallix reads the preferences back from its own copy under `%LocalAppData%\SPI Data Comp Tool\Updates`, or from the previous version's settings when that copy does not exist. |
+
 The update helper waits for the exact parent process to exit; it does not kill it. Other data workspaces and profile tasks block handoff even when their pages are hidden; switching to Updates is not the same as closing those tasks. Background workers inside hosted pages remain part of the busy check. Use **Close task** for Connection profiles and close each data workspace, leaving only the Settings preferences task. Save/close other SPI processes too: portable file locks fail safely, and setup is told not to force-close other applications.
 
 ## Verification and limitations

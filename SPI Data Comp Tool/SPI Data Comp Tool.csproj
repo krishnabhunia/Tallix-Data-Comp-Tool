@@ -318,6 +318,9 @@
     <Compile Include="..\tests\UpdateChecks.cs">
       <Link>Tests\UpdateChecks.cs</Link>
     </Compile>
+    <Compile Include="..\tests\SettingsStartChecks.cs">
+      <Link>Tests\SettingsStartChecks.cs</Link>
+    </Compile>
     <Compile Include="..\tests\InputCheckChecks.cs">
       <Link>Tests\InputCheckChecks.cs</Link>
     </Compile>

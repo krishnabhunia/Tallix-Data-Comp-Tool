@@ -37,6 +37,8 @@ namespace SPI_Data_Comp_Tool
         private static bool channelChanged;
         private static UpdatePreferenceSnapshot lastSaved;
         internal static bool IsInitialized { get { return initialized; } }
+        /// <summary>True when start-up rebuilt the spacing of a user.config that an earlier update left unreadable.</summary>
+        internal static bool LayoutRepaired { get; private set; }
         internal static string InitializationWarning { get; private set; } = string.Empty;
 
         public static UpdateChannel Channel
@@ -64,8 +66,12 @@ namespace SPI_Data_Comp_Tool
             if (initialized) return;
             storageDirectory = ResolveStorageDirectory();
             string stableFile = Path.Combine(storageDirectory, "preferences.json");
+            // Opening only locates the file: no setting is read until CaptureInMemory below.
             string currentConfig = ConfigurationManager.OpenExeConfiguration(ConfigurationUserLevel.PerUserRoamingAndLocal).FilePath;
             currentUserConfig = currentConfig;
+            // That first read fails on a user.config an earlier update left unreadable, and the
+            // settings provider must not see the file in that state, so it is rebuilt before any read.
+            RepairBeforeReading(currentConfig);
             // Existing current-version settings are authoritative. Never replace them by comparing
             // mtimes: another running instance may have saved a newer value during startup.
             if (!File.Exists(currentConfig) && File.Exists(stableFile))
@@ -77,7 +83,7 @@ namespace SPI_Data_Comp_Tool
                 // ApplicationSettingsBase.Upgrade would migrate every setting. Keep an explicit whitelist.
                 foreach (string name in MigratedNames)
                 {
-                    object previous = Properties.Settings.Default.GetPreviousVersion(name);
+                    object previous = ReadRepairing(() => Properties.Settings.Default.GetPreviousVersion(name));
                     if (previous != null) Properties.Settings.Default[name] = previous;
                 }
             }
@@ -433,7 +439,102 @@ namespace SPI_Data_Comp_Tool
                 setting.ReplaceNodes(new XElement("value", values[i]));
             }
             AtomicWrite(Path.Combine(backupDirectory, "previous-target-preferences.json"), JsonConvert.SerializeObject(previous, Newtonsoft.Json.Formatting.Indented));
-            return new UpdateSettingsMigration(destination, original, xml.ToString());
+            // An existing file keeps its own line breaks while the replaced settings get none.
+            // Rebuild the spacing so that the file is the same whether or not it existed.
+            NormalizeLayout(xml);
+            string replacement = xml.ToString();
+            if (HasUnreadableLayout(ParseXml(replacement)))
+                throw new InvalidDataException("The migrated preferences could not be written in a layout .NET can read; update was not applied.");
+            return new UpdateSettingsMigration(destination, original, replacement);
+        }
+
+        // The .NET Framework settings reader leaves </value> one node early. With "</value></setting>"
+        // on one line it then skips the closing tag and reads the next setting as a child of the
+        // first: "Unrecognized element 'setting'". A line break after </value> is what it expects.
+        internal static bool HasUnreadableLayout(XDocument xml)
+        {
+            return xml.Descendants("setting").Any(x => x.LastNode is XElement);
+        }
+
+        /// <summary>Removes the spacing between elements (never inside a value) so that writing the
+        /// document indents every element again, as the .NET settings writer does.</summary>
+        internal static void NormalizeLayout(XDocument xml)
+        {
+            var spacing = xml.Nodes().OfType<XText>().ToList();
+            foreach (var element in xml.Descendants().Where(x => !x.AncestorsAndSelf("value").Any()))
+                spacing.AddRange(element.Nodes().OfType<XText>().Where(x => !(x is XCData) && string.IsNullOrWhiteSpace(x.Value)));
+            foreach (var text in spacing) text.Remove();
+        }
+
+        /// <summary>Rebuilds the spacing of a user.config that an update made by 4.10.0 or earlier left
+        /// unreadable (it rewrote settings in a file that already existed: a beta followed by the normal
+        /// release with the same number, or a version used before). Values are not changed; a file
+        /// that is not in exactly that state, or that changed meanwhile, is left alone.</summary>
+        internal static bool RepairLayout(string userConfig, string allowedRoot = null)
+        {
+            string root = Path.GetFullPath(allowedRoot ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+            string path = Path.GetFullPath(userConfig);
+            if (!string.Equals(Path.GetFileName(path), "user.config", StringComparison.OrdinalIgnoreCase)) return false;
+            UpdateApplyWorker.RequireContained(root, path);
+            UpdateApplyWorker.RejectReparsePoints(path);
+            if (!File.Exists(path)) return false;
+            string original = ReadBoundedXmlText(path);
+            var xml = ParseXml(original);
+            if (xml.Root == null || xml.Root.Name != "configuration" || !HasUnreadableLayout(xml)) return false;
+            NormalizeLayout(xml);
+            string repaired = xml.ToString();
+            // Only spacing between elements may differ: compare both documents without it.
+            var before = ParseXml(original);
+            var after = ParseXml(repaired);
+            if (HasUnreadableLayout(after)) return false;
+            NormalizeLayout(before);
+            NormalizeLayout(after);
+            if (!XNode.DeepEquals(before.Root, after.Root)) return false;
+            // Do not overwrite a settings change another copy saved while this one was reading.
+            if (!string.Equals(ReadBoundedXmlText(path), original, StringComparison.Ordinal)) return false;
+            AtomicWrite(path, repaired);
+            return true;
+        }
+
+        /// <summary>Runs a settings read. When .NET rejects a user.config that <see cref="RepairLayout"/>
+        /// can rebuild, the file is rebuilt once and the read runs again; any other error is unchanged.</summary>
+        internal static T ReadRepairing<T>(Func<T> read, string allowedRoot = null)
+        {
+            try { return read(); }
+            catch (ConfigurationErrorsException ex) when (TryRepair(ex, allowedRoot)) { return read(); }
+        }
+
+        private static bool TryRepair(Exception error, string allowedRoot)
+        {
+            for (Exception current = error; current != null; current = current.InnerException)
+            {
+                var rejected = current as ConfigurationErrorsException;
+                if (rejected == null || string.IsNullOrEmpty(rejected.Filename)) continue;
+                try
+                {
+                    if (!RepairLayout(rejected.Filename, allowedRoot)) continue;
+                    LayoutRepaired = true;
+                    return true;
+                }
+                // A file that cannot be rebuilt safely keeps the original error and its warning.
+                catch (Exception ex) when (IsRepairFailure(ex)) { }
+            }
+            return false;
+        }
+
+        /// <summary>Rebuilds this version's user.config when it has the layout .NET cannot read. It is
+        /// decided from the file itself, before the settings provider reads it; a file that cannot be
+        /// rebuilt safely is left alone, and start-up then reports it as before.</summary>
+        internal static void RepairBeforeReading(string userConfig, string allowedRoot = null)
+        {
+            try { if (RepairLayout(userConfig, allowedRoot)) LayoutRepaired = true; }
+            catch (Exception ex) when (IsRepairFailure(ex)) { }
+        }
+
+        private static bool IsRepairFailure(Exception ex)
+        {
+            return ex is IOException || ex is UnauthorizedAccessException || ex is SecurityException ||
+                ex is InvalidDataException || ex is XmlException || ex is ArgumentException || ex is NotSupportedException;
         }
 
         private const string SystemAssembly = "System, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089";

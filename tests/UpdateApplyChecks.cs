@@ -37,6 +37,7 @@ namespace SPI_Data_Comp_Tool
                 CheckBusyGuards();
                 passed("Updater refuses unfinished tool windows and active background workers without closing or killing them.");
                 CheckSettings(root, version);
+                passed("An update into a version folder that already has a user.config writes a file the .NET settings reader accepts, and a file an earlier updater left unreadable is rebuilt without changing a value.");
                 CheckInterleavedPreferences(root);
                 passed("Preference snapshots and version-directory migration preserve whitelisted paths/Excel options, retain unknown destination fields, reject invalid XML/paths and exclude secrets from backups.");
                 CheckLegacyChannels(root);
@@ -186,6 +187,144 @@ namespace SPI_Data_Comp_Tool
                     "The .NET settings reader could not read a config-free user.config.");
                 migration.Rollback();
             }
+            File.WriteAllText(target, saved);
+        }
+
+        private static string ReadSetting(string exeConfig, string userConfig, string name)
+        {
+            var map = new System.Configuration.ExeConfigurationFileMap
+            {
+                ExeConfigFilename = exeConfig, RoamingUserConfigFilename = userConfig + ".absent-roaming",
+                LocalUserConfigFilename = userConfig,
+            };
+            var configuration = System.Configuration.ConfigurationManager.OpenMappedExeConfiguration(map, System.Configuration.ConfigurationUserLevel.PerUserRoamingAndLocal);
+            var section = (System.Configuration.ClientSettingsSection)configuration.GetSection("userSettings/" + UpdatePreferences.SettingsSection);
+            var setting = section.Settings.Get(name);
+            return setting == null ? null : setting.Value.ValueXml.InnerText;
+        }
+
+        /// <summary>An update into a version folder that already has a user.config (a beta followed by the
+        /// normal release with the same number) must leave a file the .NET settings reader accepts, and a
+        /// file that an earlier updater left unreadable is rebuilt without changing a value.</summary>
+        private static void CheckExistingLayout(string target, string source, UpdateVersion version,
+            UpdatePreferenceSnapshot snapshot, string root, string local)
+        {
+            string saved = File.ReadAllText(target);
+            string declaring = Path.Combine(root, "layout-declaring-exe.config"), bare = Path.Combine(root, "layout-bare-exe.config");
+            File.WriteAllText(declaring, new XDocument(new XElement("configuration", new XElement("configSections",
+                new XElement("sectionGroup", new XAttribute("name", "userSettings"),
+                    new XAttribute("type", typeof(System.Configuration.UserSettingsGroup).AssemblyQualifiedName),
+                    new XElement("section", new XAttribute("name", UpdatePreferences.SettingsSection),
+                        new XAttribute("type", typeof(System.Configuration.ClientSettingsSection).AssemblyQualifiedName),
+                        new XAttribute("allowExeDefinition", "MachineToLocalUser"), new XAttribute("requirePermission", "false")))))).ToString());
+            File.WriteAllText(bare, "<?xml version=\"1.0\" encoding=\"utf-8\"?><configuration />");
+            // What .NET itself saves: a declaration and one element per line. The older fixture has
+            // no line breaks at all, which hid that replaced settings lost theirs.
+            string written = string.Join(Environment.NewLine, new[]
+            {
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>",
+                "<configuration>",
+                "    <userSettings>",
+                "        <SPI_Data_Comp_Tool.Properties.Settings>",
+                "            <setting name=\"ProfilePathUser\" serializeAs=\"String\">",
+                "                <value>old-profile-path</value>",
+                "            </setting>",
+                "            <setting name=\"OtherPreference\" serializeAs=\"String\">",
+                "                <value>not-for-backup</value>",
+                "            </setting>",
+                "            <setting name=\"RuleFilePath\" serializeAs=\"String\">",
+                "                <value />",
+                "            </setting>",
+                "        </SPI_Data_Comp_Tool.Properties.Settings>",
+                "    </userSettings>",
+                "</configuration>",
+            });
+            foreach (bool selfContained in new[] { false, true })
+            {
+                File.WriteAllText(target, written);
+                var migration = UpdatePreferences.PrepareMigration(source, "1.0.0.0", version, snapshot,
+                    Path.Combine(root, "layout-backup-" + selfContained), local, selfContained);
+                migration.Apply();
+                Require(!UpdatePreferences.HasUnreadableLayout(UpdatePreferences.ParseXml(File.ReadAllText(target))),
+                    "An update into an existing user.config wrote a setting on one line, which .NET cannot read.");
+                string exe = selfContained ? bare : declaring;
+                Require(ReadSetting(exe, target, "ProfilePathUser") == snapshot.ProfilePathUser
+                    && ReadSetting(exe, target, "RuleFilePath") == snapshot.RuleFilePath
+                    && ReadSetting(exe, target, "EPPlus_Excel_Save") == snapshot.EPPlus_Excel_Save.ToString()
+                    && ReadSetting(exe, target, "XL_Excel_Save") == snapshot.XL_Excel_Save.ToString()
+                    && ReadSetting(exe, target, "OtherPreference") == "not-for-backup",
+                    "The .NET settings reader could not read an existing user.config after an update.");
+                migration.Rollback();
+                Require(File.ReadAllText(target) == written, "A canceled migration into an existing user.config did not restore it.");
+            }
+
+            // Exactly what the updater of 4.10.0 and earlier left behind in that case.
+            string damaged = string.Join(Environment.NewLine, new[]
+            {
+                "<configuration>",
+                "  <userSettings>",
+                "    <SPI_Data_Comp_Tool.Properties.Settings>",
+                "      <setting name=\"ProfilePathUser\" serializeAs=\"String\"><value>kept profile.json</value></setting>",
+                "      <setting name=\"RuleFilePath\" serializeAs=\"String\"><value></value></setting>",
+                "      <setting name=\"EPPlus_Excel_Save\" serializeAs=\"String\"><value>False</value></setting>",
+                "      <setting name=\"XL_Excel_Save\" serializeAs=\"String\"><value>True</value></setting>",
+                "      <setting name=\"OtherPreference\" serializeAs=\"String\">",
+                "        <value>  spaced  value  </value>",
+                "      </setting>",
+                "    </SPI_Data_Comp_Tool.Properties.Settings>",
+                "  </userSettings>",
+                "</configuration>",
+            });
+            // Mono's reader accepts this layout, so only the .NET Framework run proves the fault.
+            bool framework = Type.GetType("Mono.Runtime") == null;
+            File.WriteAllText(target, damaged);
+            if (framework)
+            {
+                System.Configuration.ConfigurationErrorsException rejected = null;
+                try { ReadSetting(declaring, target, "RuleFilePath"); }
+                catch (System.Configuration.ConfigurationErrorsException ex) { rejected = ex; }
+                Require(rejected != null && rejected.Message.Contains("'setting'") && rejected.Line == 5
+                    && string.Equals(Path.GetFullPath(rejected.Filename), Path.GetFullPath(target), StringComparison.OrdinalIgnoreCase),
+                    "The fixture did not reproduce \"Unrecognized element 'setting'\" at line 5: " +
+                    (rejected == null ? "the file was read" : rejected.Message));
+            }
+            int reads = 0;
+            string rules = UpdatePreferences.ReadRepairing(() =>
+            {
+                reads++;
+                if (!framework && reads == 1)
+                    throw new System.Configuration.ConfigurationErrorsException("Unrecognized element 'setting'.", target, 5);
+                return ReadSetting(declaring, target, "RuleFilePath");
+            }, local);
+            Require(reads == 2 && rules == string.Empty && UpdatePreferences.LayoutRepaired,
+                "A user.config left unreadable by an earlier update was not rebuilt and read again.");
+            Require(ReadSetting(declaring, target, "ProfilePathUser") == "kept profile.json"
+                && ReadSetting(declaring, target, "EPPlus_Excel_Save") == "False" && ReadSetting(declaring, target, "XL_Excel_Save") == "True"
+                && ReadSetting(declaring, target, "OtherPreference") == "  spaced  value  ",
+                "Rebuilding a user.config changed a value.");
+            string healthy = File.ReadAllText(target);
+            Require(!UpdatePreferences.RepairLayout(target, local) && File.ReadAllText(target) == healthy, "A readable user.config was rewritten.");
+            reads = 0;
+            Expect<System.Configuration.ConfigurationErrorsException>(() => UpdatePreferences.ReadRepairing<string>(() =>
+            {
+                reads++;
+                throw new System.Configuration.ConfigurationErrorsException("Another configuration error.", target, 1);
+            }, local), "A configuration error that is not the known layout fault was hidden.");
+            Require(reads == 1 && File.ReadAllText(target) == healthy, "An unrelated configuration error retried the read or changed the file.");
+            string outside = Path.Combine(root, "layout-outside", "user.config");
+            Directory.CreateDirectory(Path.GetDirectoryName(outside));
+            File.WriteAllText(outside, damaged);
+            reads = 0;
+            Expect<System.Configuration.ConfigurationErrorsException>(() => UpdatePreferences.ReadRepairing<string>(() =>
+            {
+                reads++;
+                throw new System.Configuration.ConfigurationErrorsException("Unrecognized element 'setting'.", outside, 5);
+            }, local), "A settings file outside the permitted folder was accepted for rebuilding.");
+            Require(reads == 1 && File.ReadAllText(outside) == damaged, "A settings file outside the permitted folder was changed.");
+            string other = Path.Combine(Path.GetDirectoryName(target), "other.config");
+            File.WriteAllText(other, damaged);
+            Require(!UpdatePreferences.RepairLayout(other, local) && File.ReadAllText(other) == damaged, "A file that is not user.config was rebuilt.");
+            File.Delete(other);
             File.WriteAllText(target, saved);
         }
 
@@ -376,6 +515,7 @@ namespace SPI_Data_Comp_Tool
             migration.Rollback();
             Require(File.ReadAllText(target) == original, "A canceled settings migration did not restore its original content.");
             CheckSelfContainedSettings(target, source, version, snapshot, root, local);
+            CheckExistingLayout(target, source, version, snapshot, root, local);
             Expect<InvalidDataException>(() => UpdatePreferences.PrepareMigration(Path.Combine(root, "outside", "1.0.0.0", "user.config"), "1.0.0.0", version, snapshot, backup, local), "An arbitrary settings path was accepted.");
             File.WriteAllText(target, "<!DOCTYPE configuration [<!ENTITY x SYSTEM 'file:///synthetic-not-read'>]><configuration>&x;</configuration>");
             Expect<XmlException>(() => UpdatePreferences.PrepareMigration(source, "1.0.0.0", version, snapshot, backup, local), "DTD settings were accepted.");

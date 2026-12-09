@@ -14,6 +14,7 @@
 
 ### Fixed
 
+- Tallix no longer opens with **Update preferences could not be loaded safely … Unrecognized element 'setting'** after it updates itself to a version it has used before, most often a beta followed by the normal release with the same number (4.10.0-beta001, then 4.10.0). The updater now writes the settings file the same way whether or not it already exists, and a file an earlier update left in that state is rebuilt when Tallix starts: only its line breaks change, never a saved value. <!-- closes: #131 -->
 - Added optional public-trust Authenticode signing and verification for future Windows portable, installed application, setup and uninstall executables. Enabled signing fails closed; unsigned builds are explicitly identified. A real certificate and protected CI provider/runner setup are still required. Signing does not guarantee SmartScreen reputation or suppress every warning. <!-- closes: #113 -->
 
 ### Changed

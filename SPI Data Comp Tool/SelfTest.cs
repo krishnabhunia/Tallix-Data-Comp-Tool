@@ -30,6 +30,9 @@ namespace SPI_Data_Comp_Tool
     ///   "SPI Data Comp Tool.exe" --check-themes OUT_FILE       builds every window in every colour theme and checks
     ///                                                          that its text stays readable (tests/ThemeChecks.cs)
     ///   "SPI Data Comp Tool.exe" --check-install-kind OUT_FILE portable|installed|msi  checks how the updater sees this copy
+    ///   "SPI Data Comp Tool.exe" --check-settings-repair OUT_FILE  starts a throwaway copy of the app, in a temporary
+    ///                                                          folder, with a settings file an earlier update left
+    ///                                                          unreadable (tests/SettingsStartChecks.cs)
     ///   "SPI Data Comp Tool.exe" --check-package OUT_FILE packaged|unpackaged  checks the Microsoft Store package
     ///                                                          identity and that a Store copy never self-updates
     /// </summary>
@@ -41,9 +44,16 @@ namespace SPI_Data_Comp_Tool
         public static bool TryRun(string[] args)
         {
             if (args == null || args.Length < 2) return false;
+            // A step of --check-settings-repair inside its throwaway copy. Like a normal start, it
+            // must reach UpdatePreferences.Initialize before anything has read a setting.
+            if (args[0] == SettingsStartChecks.ChildCommand && args.Length == 3)
+            {
+                Environment.ExitCode = SettingsStartChecks.RunChild(args[1], args[2]);
+                return true;
+            }
             string[] commands = { "--check-excel-audit", "--check-updates", "--check-inputs", "--list-forms",
                 "--check-assemblies", "--check-ui", "--check-sql-integration", "--measure-comparison", "--check-startup", "--check-workspace-exit",
-                "--check-groups", "--check-steps", "--check-themes", "--check-package", "--check-install-kind", "--open-form" };
+                "--check-groups", "--check-steps", "--check-themes", "--check-package", "--check-install-kind", "--check-settings-repair", "--open-form" };
             if (!commands.Contains(args[0], StringComparer.Ordinal) ||
                 (args[0] == "--open-form" && args.Length < 3)) return false;
 
@@ -62,6 +72,11 @@ namespace SPI_Data_Comp_Tool
             if (args[0] == "--check-updates" && args.Length >= 2)
             {
                 Environment.ExitCode = UpdateChecks.Run(args[1]);
+                return true;
+            }
+            if (args[0] == "--check-settings-repair" && args.Length >= 2)
+            {
+                Environment.ExitCode = SettingsStartChecks.Run(args[1]);
                 return true;
             }
             if (args[0] == "--check-inputs" && args.Length >= 2)

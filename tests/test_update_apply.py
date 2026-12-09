@@ -119,5 +119,90 @@ class UpdateApplyContracts(unittest.TestCase):
         self.assertIn("concurrently-created canonical choice", checks)
 
 
+class SettingsLayoutContracts(unittest.TestCase):
+    """An update into a version folder that already has a user.config (a beta, then the normal
+    release with the same number) must leave a file the .NET settings reader accepts."""
+
+    def setUp(self):
+        self.preferences = (ROOT / "SPI Data Comp Tool" / "UpdatePreferences.cs").read_text(encoding="utf-8-sig")
+        self.checks = (ROOT / "tests" / "UpdateApplyChecks.cs").read_text(encoding="utf-8-sig")
+
+    def body(self, signature):
+        start = self.preferences.index(signature)
+        return self.preferences[start:self.preferences.index("\n        }\n", start)]
+
+    def test_the_updater_rebuilds_the_spacing_before_it_writes_a_settings_file(self):
+        migration = self.body("internal static UpdateSettingsMigration PrepareMigration(")
+        self.assertLess(migration.index("NormalizeLayout(xml);"), migration.index("string replacement = xml.ToString();"))
+        self.assertIn("if (HasUnreadableLayout(ParseXml(replacement)))", migration)
+        self.assertIn("return new UpdateSettingsMigration(destination, original, replacement);", migration)
+        self.assertNotIn("original, xml.ToString())", self.preferences)
+        # Spacing inside a value is the user's data and is never removed.
+        self.assertIn('!x.AncestorsAndSelf("value").Any()', self.body("internal static void NormalizeLayout("))
+
+    def test_start_up_rebuilds_only_the_known_fault_and_changes_no_value(self):
+        repair = self.body("internal static bool RepairLayout(")
+        for guard in ('"user.config"', "UpdateApplyWorker.RequireContained(root, path);", "UpdateApplyWorker.RejectReparsePoints(path);",
+                      "!HasUnreadableLayout(xml)) return false;", "if (!XNode.DeepEquals(before.Root, after.Root)) return false;",
+                      "if (!string.Equals(ReadBoundedXmlText(path), original, StringComparison.Ordinal)) return false;"):
+            self.assertIn(guard, repair)
+        self.assertLess(repair.index("XNode.DeepEquals"), repair.index("AtomicWrite(path, repaired);"))
+        for forbidden in ("File.Delete(", ".Reset(", "File.Move("):
+            self.assertNotIn(forbidden, repair)
+        initialize = self.body("public static void Initialize()")
+        # OpenExeConfiguration does not read a setting (it does not preload), so the damaged file is
+        # found from the file itself and rebuilt before the first read, which is CaptureInMemory.
+        self.assertNotIn("ReadRepairing(() =>\n", initialize)
+        self.assertLess(initialize.index("RepairBeforeReading(currentConfig);"), initialize.index("CaptureInMemory()"))
+        self.assertLess(initialize.index("RepairBeforeReading(currentConfig);"), initialize.index("Properties.Settings.Default"))
+        self.assertIn("ReadRepairing(() => Properties.Settings.Default.GetPreviousVersion(name))", initialize)
+        before = self.body("internal static void RepairBeforeReading(")
+        self.assertIn("if (RepairLayout(userConfig, allowedRoot)) LayoutRepaired = true;", before)
+        self.assertIn("catch (Exception ex) when (IsRepairFailure(ex)) { }", before)
+        reading = self.body("internal static T ReadRepairing<T>(")
+        self.assertIn("catch (ConfigurationErrorsException ex) when (TryRepair(ex, allowedRoot)) { return read(); }", reading)
+
+    def test_the_real_settings_reader_checks_an_existing_file_with_line_breaks(self):
+        check = self.checks[self.checks.index("private static void CheckExistingLayout("):
+                            self.checks.index("private static void CheckSingleExeApply(")]
+        for marker in ('"            <setting name=\\"ProfilePathUser\\" serializeAs=\\"String\\">",',
+                       "foreach (bool selfContained in new[] { false, true })", "ReadSetting(exe, target, \"XL_Excel_Save\")",
+                       "rejected.Line == 5", "UpdatePreferences.ReadRepairing(", '"  spaced  value  "',
+                       "A settings file outside the permitted folder was changed."):
+            self.assertIn(marker, check)
+        self.assertIn("OpenMappedExeConfiguration", self.checks)
+        self.assertIn("CheckExistingLayout(target, source, version, snapshot, root, local);", self.checks)
+
+    def test_the_real_start_up_path_runs_in_a_throwaway_copy(self):
+        start = (ROOT / "tests" / "SettingsStartChecks.cs").read_text(encoding="utf-8-sig")
+        # The steps the copy runs: the first read 4.10.0 makes, then the real start-up call, twice.
+        for marker in ('RunStep(copy, "plant");', 'RunStep(copy, "probe");', 'IList<string> start = RunStep(copy, "start");',
+                       'IList<string> again = RunStep(copy, "start");', 'finally { RunStep(copy, "clean"); }',
+                       "Properties.Settings.Default.ProfilePathUser", "UpdatePreferences.Initialize();",
+                       'start.Contains("REPAIRED True") && start.Contains("LAYOUT readable")', 'again.Contains("REPAIRED False")'):
+            self.assertIn(marker, start)
+        # It can only touch the settings folder .NET derives from the copy's own temporary path.
+        child = start[start.index("public static int RunChild("):]
+        for guard in ("name.Length != FolderPrefix.Length + 32", "Path.GetTempPath()", 'IndexOf("_Url_", StringComparison.Ordinal) < 0',
+                      "Environment.SpecialFolder.LocalApplicationData", "if (Directory.Exists(identity)) throw",
+                      "UpdatePreferences.GetStorageDirectory(folder)"):
+            self.assertIn(guard, child)
+        self.assertLess(child.index("This step runs only in the temporary copy"), child.index("ConfigurationManager.OpenExeConfiguration"))
+        self.assertLess(child.index("is not keyed by its own path"), child.index('if (step == "plant")'))
+        selftest = (ROOT / "SPI Data Comp Tool" / "SelfTest.cs").read_text(encoding="utf-8-sig")
+        # The copy's step must run before the self-test set-up reads a setting.
+        self.assertLess(selftest.index("SettingsStartChecks.RunChild(args[1], args[2])"), selftest.index("Properties.Settings.Default.ProfilePathUser = string.Empty;"))
+        self.assertIn('"--check-settings-repair"', selftest)
+        self.assertIn("SettingsStartChecks.Run(args[1])", selftest)
+        project = (ROOT / "SPI Data Comp Tool" / "SPI Data Comp Tool.csproj").read_text(encoding="utf-8-sig")
+        self.assertIn('<Compile Include="..\\tests\\SettingsStartChecks.cs">', project)
+        workflow = (ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
+        step = workflow[workflow.index("- name: Start-up with a settings file left by an earlier update"):]
+        step = step[:step.index("- name: Input checks")]
+        self.assertIn("'--check-settings-repair'", step)
+        self.assertIn("if ($p.ExitCode -ne 0 -or -not (Test-Path $log)) { throw 'settings start-up checks failed' }", step)
+        self.assertNotIn("continue-on-error", step)
+
+
 if __name__ == "__main__":
     unittest.main()
