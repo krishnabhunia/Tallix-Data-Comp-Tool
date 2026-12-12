@@ -44,4 +44,4 @@ nuget restore "SPI Data Comp Tool.sln" -NonInteractive
 ./tools/check_framework_compatibility.ps1
 ```
 
-Check outputs go to `bin/Compatibility48` and `obj/Compatibility48`. Logs and comparison measurements go to `RUNNER_TEMP`, or the system temporary directory when run locally. CI retains these as the `framework48-evidence-windows-2022` and `framework48-evidence-windows-2025` artifacts. Normal build outputs alone are packaged for release.
+Check outputs go to `bin/Compatibility48` and `obj/Compatibility48`. Logs and comparison measurements go to `RUNNER_TEMP`, or the system temporary directory when run locally. CI shows the measurements on the run page and prints the logs in the `framework-48` job's log; when the check fails it also keeps the files as the `framework48-evidence-windows-2022` and `framework48-evidence-windows-2025` artifacts. Normal build outputs alone are packaged for release.

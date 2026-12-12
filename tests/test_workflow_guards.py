@@ -44,10 +44,41 @@ class WorkflowGuards(unittest.TestCase):
     def test_actions_keep_the_reviewed_major_version_policy(self):
         workflow = (ROOT / ".github/workflows/build.yml").read_text()
         actions = re.findall(r"uses:\s+([^\s]+)", workflow)
-        self.assertEqual(len(actions), 20)  # certificate-store plus existing SSL.com backend
+        # 20 = certificate-store plus existing SSL.com backend; 6 = the source-contracts and framework-48 jobs,
+        # which were two separate workflows until 12 Dec 2026.
+        self.assertEqual(len(actions), 26)
         for action in actions:
             with self.subTest(action=action):
                 self.assertRegex(action, r"@v\d+$")
+
+    def test_one_pipeline_runs_every_check(self):
+        """Krishna, 12 Dec 2026: one CI pipeline. The only other workflow is the clean-up that is run by hand."""
+        folder = ROOT / ".github/workflows"
+        self.assertEqual(sorted(path.name for path in folder.glob("*.y*ml")), ["build.yml", "release-cleanup.yml"])
+        cleanup = (folder / "release-cleanup.yml").read_text(encoding="utf-8")
+        events = cleanup.split("on:\n", 1)[1].split("\npermissions:", 1)[0]
+        self.assertIn("workflow_dispatch:", events)
+        for event in ("push:", "pull_request:", "schedule:"):
+            self.assertNotIn(event, events, "the clean-up must stay hand-run only")
+        workflow = (folder / "build.yml").read_text(encoding="utf-8")
+        jobs = re.findall(r"^  ([a-z0-9-]+):$", workflow.split("\njobs:\n", 1)[1], re.M)
+        self.assertEqual(jobs, ["signing-policy", "documentation", "secrets-guard", "source-contracts", "framework-48",
+                                "version", "windows-build", "sign", "windows-sign", "cleanup-signing-input", "release"])
+        source = workflow.split("\n  source-contracts:\n", 1)[1].split("\n\n  ", 1)[0]
+        self.assertIn("if: github.event_name == 'pull_request'", source)
+        self.assertIn("runs-on: windows-2022", source)
+        self.assertIn("python -m unittest discover -s tests -p 'test_*.py' -v", source)
+        framework = workflow.split("\n  framework-48:\n", 1)[1].split("\n\n  ", 1)[0]
+        self.assertIn("os: [windows-2022, windows-2025]", framework)
+        self.assertIn("run: ./tools/check_framework_compatibility.ps1", framework)
+        # One file in the Artifacts box: the evidence files are uploaded only when the check fails.
+        upload = framework.split("uses: actions/upload-artifact@v6", 1)[0].rsplit("- name:", 1)[1]
+        self.assertIn("if: failure()", upload)
+        self.assertIn("GITHUB_STEP_SUMMARY", framework)
+        # The release does not wait for the two checks, as before.
+        release = workflow.split("\n  release:\n", 1)[1].split("\n    steps:\n", 1)[0]
+        self.assertNotIn("framework-48", release)
+        self.assertNotIn("source-contracts", release)
 
     def test_all_build_warnings_fail_both_platform_builds(self):
         workflow = (ROOT / ".github/workflows/build.yml").read_text()

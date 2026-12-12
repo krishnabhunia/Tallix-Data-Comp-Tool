@@ -27,7 +27,7 @@ This is a **Windows Forms / C# desktop project** for database and Excel comparis
 | `SPI Data Comp Tool/Logs.cs` | Optional diagnostics with Desktop/per-user fallback, bounded retries, credential redaction and serialized session writes |
 | `SPI Data Comp Tool/UserProfile/userProfile.example.json` | Template for a local connection profile |
 | `SPI Data Comp Tool.sln` | Visual Studio solution |
-| `.github/workflows/build.yml` | CI: docs check, secrets and branding guard, Windows build, portable exe + 64-bit installer in one zip artifact |
+| `.github/workflows/build.yml` | CI, the one pipeline of this repository (one run for each push and pull request): docs check, secrets and branding guard, the Python suite on Windows for pull requests (`source-contracts`), the .NET Framework 4.8 check (`framework-48`), Windows build, portable exe + 64-bit installer in one zip artifact. The only other workflow, `release-cleanup.yml`, is run by hand |
 | `windows/installer/SPI_Data_Comp_Tool.iss` | Inno Setup script for the 64-bit installer |
 | `tools/make_app_images.py` | Draws the app icon and pictures (original artwork) |
 | `SPI Data Comp Tool/UpdatesControl.cs` | The Updates tab inside the Settings preferences task; Help activates that same page |
@@ -267,7 +267,7 @@ The UI checks also exercise updater version/feed parsing, bounded verified downl
 
 The separate, explicit `--check-sql-integration <log-file>` mode performs real SQL Server reads, comparison and workbook verification on the dedicated `SPI_Comparison_Checks_CI` LocalDB instance. `tools/check_sql_integration.ps1` refuses an existing instance, creates a new isolated one, runs the checks and removes it. The test uses only GUID-named disposable databases and synthetic records; it accepts no production connection string or saved profile. The ordinary UI/startup modes remain offline. See [COMPARISON_QA.md](COMPARISON_QA.md) for exact coverage and [ISSUE_AUDIT.md](ISSUE_AUDIT.md) for remaining issue acceptance.
 
-The independent `Framework 4.8 compatibility and measurements` workflow validates the adopted .NET Framework 4.8 target for Any CPU and x64 on Windows 2022/2025. It retains executable-check logs and synthetic matching measurements as artifacts. The main release workflow ships the same target. Runtime prerequisites, upgrade guidance and remaining acceptance are in [FRAMEWORK_MIGRATION.md](FRAMEWORK_MIGRATION.md); measurement scope and operating limits are in [PERFORMANCE.md](PERFORMANCE.md).
+The `framework-48` job of the `Build and checks` workflow (a separate workflow, `Framework 4.8 compatibility and measurements`, until 12 Dec 2026) validates the adopted .NET Framework 4.8 target for Any CPU and x64 on Windows 2022/2025. It shows the synthetic matching measurements on the run page and prints every executable-check log in its job log; the files are kept as artifacts only when the check fails, so a run's Artifacts box holds one file, the release zip. The release does not wait for this job. The main release workflow ships the same target. Runtime prerequisites, upgrade guidance and remaining acceptance are in [FRAMEWORK_MIGRATION.md](FRAMEWORK_MIGRATION.md); measurement scope and operating limits are in [PERFORMANCE.md](PERFORMANCE.md).
 
 ## Limitations and security
 - Validate comparison/export results with disposable database fixtures and copies of workbooks before relying on them.
