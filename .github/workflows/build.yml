@@ -98,6 +98,59 @@ jobs:
           print(f'Secrets guard passed ({len(tracked)} tracked files checked)')
           PY
 
+  # The Python regression suite on Windows, for pull requests. This was the separate workflow
+  # "Windows data-integrity source checks"; every check is a job of this one pipeline now (12 Dec 2026).
+  source-contracts:
+    if: github.event_name == 'pull_request'
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Run static regression checks
+        run: python -m unittest discover -s tests -p 'test_*.py' -v
+
+  # The adopted .NET Framework 4.8 target on both Windows runner images. This was the separate workflow
+  # "Framework 4.8 compatibility and measurements". As before, the release does not wait for it.
+  framework-48:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: NuGet/setup-nuget@v3
+      - uses: microsoft/setup-msbuild@v3
+      - run: nuget restore "SPI Data Comp Tool.sln" -NonInteractive
+      - name: Build and exercise the adopted .NET Framework 4.8 target
+        shell: pwsh
+        run: ./tools/check_framework_compatibility.ps1
+      # The Artifacts box of a run holds one file, the release zip. The measurements are therefore shown on the
+      # run page (and every log is in this job's log); the files themselves are kept only when the check fails.
+      - name: Show the comparison measurements on the run page
+        if: always()
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem -Path $env:RUNNER_TEMP -Filter 'framework48-*-measure-comparison.json' -ErrorAction SilentlyContinue)
+          "### Framework 4.8 measurements on ${{ matrix.os }}" >> $env:GITHUB_STEP_SUMMARY
+          if ($files.Count -eq 0) { "No measurement file was written." >> $env:GITHUB_STEP_SUMMARY }
+          foreach ($file in $files) {
+            "", "**$($file.Name)**", "", '```json' >> $env:GITHUB_STEP_SUMMARY
+            Get-Content -LiteralPath $file.FullName >> $env:GITHUB_STEP_SUMMARY
+            '```' >> $env:GITHUB_STEP_SUMMARY
+          }
+      - name: Keep the logs and measurements when the check fails
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: framework48-evidence-${{ matrix.os }}
+          path: ${{ runner.temp }}/framework48-*
+          if-no-files-found: warn
+          retention-days: 30
+
   version:
     # Works out x.y.z (x major, y minor, z fix) - see tools/release.py and docs/PROJECT_GUIDE.md
     runs-on: ubuntu-24.04
